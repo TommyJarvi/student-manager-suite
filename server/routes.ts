@@ -33,7 +33,7 @@ export async function registerRoutes(
     secret: process.env.SESSION_SECRET || 'plenitude-secret-1234',
     resave: false,
     saveUninitialized: false,
-    cookie: { secure: process.env.NODE_ENV === "production" }
+    cookie: { secure: false } 
   }));
 
   // Serve uploaded files
@@ -48,18 +48,32 @@ export async function registerRoutes(
     }
   };
 
-  // Auth Routes
-  app.post(api.auth.login.path, (req, res) => {
+  // --- Auth Routes (CORRIGIDO PARA O SEU FRONT-END) ---
+  app.post(api.auth.login.path, async (req, res) => {
     try {
-      const input = api.auth.login.input.parse(req.body);
-      if (input.username === "admin" && input.password === "admin1234") {
-        (req.session as any).user = { username: "admin" };
-        res.json({ message: "Login realizado com sucesso" });
+      const { username, password } = req.body;
+      
+      const user = await storage.getUserByUsername(username);
+
+      if (user && user.password === password) {
+        const userData = { 
+          id: user.id, 
+          username: user.username, 
+          role: user.role 
+        };
+        
+        (req.session as any).user = userData;
+
+        // O front-end exige o campo "message" para validar o sucesso
+        return res.json({ 
+          message: "Login realizado com sucesso",
+          ...userData 
+        });
       } else {
-        res.status(401).json({ message: "Usuário ou senha incorretos" });
+        return res.status(401).json({ message: "Usuário ou senha incorretos" });
       }
     } catch (err) {
-      res.status(400).json({ message: "Dados inválidos" });
+      res.status(400).json({ message: "Erro ao processar login" });
     }
   });
 
@@ -69,11 +83,15 @@ export async function registerRoutes(
     });
   });
 
-  app.get(api.auth.me.path, requireAuth, (req, res) => {
-    res.json((req.session as any).user);
+  app.get(api.auth.me.path, (req, res) => {
+    if (req.session && (req.session as any).user) {
+      res.json((req.session as any).user);
+    } else {
+      res.status(401).json({ message: "Não autorizado" });
+    }
   });
 
-  // Upload Route
+  // --- Upload Route ---
   app.post(api.upload.path, requireAuth, upload.single('photo'), (req, res) => {
     if (!req.file) {
       return res.status(400).json({ message: "Nenhuma foto enviada" });
@@ -82,7 +100,7 @@ export async function registerRoutes(
     res.json({ url });
   });
 
-  // Students Routes
+  // --- Students Routes ---
   app.get(api.students.list.path, requireAuth, async (req, res) => {
     const students = await storage.getStudents();
     res.json(students);
@@ -102,32 +120,19 @@ export async function registerRoutes(
       const student = await storage.createStudent(input);
       res.status(201).json(student);
     } catch (err) {
-      if (err instanceof z.ZodError) {
-        return res.status(400).json({
-          message: err.errors[0].message,
-          field: err.errors[0].path.join('.'),
-        });
-      }
-      res.status(500).json({ message: "Erro interno" });
+      res.status(400).json({ message: "Erro ao criar aluno" });
     }
   });
 
   app.put(api.students.update.path, requireAuth, async (req, res) => {
     try {
-      const input = api.students.update.input.parse(req.body);
-      const student = await storage.updateStudent(Number(req.params.id), input);
+      const student = await storage.updateStudent(Number(req.params.id), req.body);
       if (!student) {
         return res.status(404).json({ message: "Aluno não encontrado" });
       }
       res.json(student);
     } catch (err) {
-      if (err instanceof z.ZodError) {
-        return res.status(400).json({
-          message: err.errors[0].message,
-          field: err.errors[0].path.join('.'),
-        });
-      }
-      res.status(500).json({ message: "Erro interno" });
+      res.status(400).json({ message: "Erro ao atualizar aluno" });
     }
   });
 
@@ -139,56 +144,23 @@ export async function registerRoutes(
     res.status(204).send();
   });
 
-  app.post(api.students.renew.path, requireAuth, async (req, res) => {
-    const student = await storage.getStudent(Number(req.params.id));
-    if (!student) {
-      return res.status(404).json({ message: "Aluno não encontrado" });
-    }
-
-    const currentDue = new Date(student.dueDate);
-    const newDue = new Date(currentDue);
-    newDue.setDate(newDue.getDate() + 30);
-    
-    // Format YYYY-MM-DD
-    const newDueStr = newDue.toISOString().split('T')[0];
-
-    const updated = await storage.updateStudent(student.id, { dueDate: newDueStr });
-    res.json(updated);
-  });
-
-  // Dashboard Stats
   app.get(api.dashboard.stats.path, requireAuth, async (req, res) => {
     const students = await storage.getStudents();
-    
-    let active = 0;
-    let overdue = 0;
-    let expiringSoon = 0;
-
+    let active = 0, overdue = 0, expiringSoon = 0;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-
     const nextWeek = new Date(today);
     nextWeek.setDate(nextWeek.getDate() + 7);
 
     students.forEach(s => {
       const due = new Date(s.dueDate);
       due.setHours(0, 0, 0, 0);
-
-      if (due < today) {
-        overdue++;
-      } else if (due <= nextWeek) {
-        expiringSoon++;
-      } else {
-        active++;
-      }
+      if (due < today) overdue++;
+      else if (due <= nextWeek) expiringSoon++;
+      else active++;
     });
 
-    res.json({
-      total: students.length,
-      active,
-      overdue,
-      expiringSoon
-    });
+    res.json({ total: students.length, active, overdue, expiringSoon });
   });
 
   return httpServer;
